@@ -20,6 +20,8 @@ type Entry struct {
 
 type WAL struct {
 	Command string
+	Index string
+	CurrentTerm string
 	Key string
 	Value Entry
 }
@@ -92,15 +94,17 @@ func parseWAL(file []byte) ([]WAL, int64, error) {
 
 		switch fields[1] {
 		case "PUT":
-			if len(fields) != 4 {
+			if len(fields) != 6 {
 				return []WAL{}, 0, fmt.Errorf("invalid PUT: %s", line)
 			}
 
 			logs = append(logs, WAL{
 				Command: "PUT",
-				Key:     fields[2],
+				Index: fields[2],
+				CurrentTerm: fields[3],
+				Key:     fields[4],
 				Value: Entry{
-					Value:     fields[3],
+					Value:     fields[5],
 					Timestamp: timestamp,
 				},
 			})
@@ -112,7 +116,9 @@ func parseWAL(file []byte) ([]WAL, int64, error) {
 
 			logs = append(logs, WAL{
 				Command: "DELETE",
-				Key:     fields[2],
+				Index: fields[2],
+				CurrentTerm: fields[3],
+				Key:     fields[4],
 			})
 
 		default:
@@ -148,7 +154,7 @@ func (ld *WALLoader) LoadWAL() ([]WAL, error) {
 }
 
 
-func (ld *WALLoader) AppendLog(timestamp string, command string, key string, value string) error {
+func (ld *WALLoader) AppendLog(currentTerm int64, index int64, timestamp string, command string, key string, value string) error {
 	f, err := os.OpenFile(
 		ld.WALPath,
 		os.O_CREATE|os.O_WRONLY|os.O_APPEND,
@@ -159,7 +165,7 @@ func (ld *WALLoader) AppendLog(timestamp string, command string, key string, val
 	}
 	defer f.Close()
 
-	_, err = fmt.Fprintf(f, "%s\t%s\t%s\t%s\n", timestamp, command, key, value)
+	_, err = fmt.Fprintf(f, "%s\t%s\t%v\t%v\t%s\t%s\n", timestamp, command, index, currentTerm, key, value)
 	ld.WALIndex += 1
 	if ld.WALIndex >= ld.WALMax {
 		select {

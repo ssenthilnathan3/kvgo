@@ -84,6 +84,8 @@ func NewServer(
 ) (*gin.Engine, *grpc.Server, error) {
 
 	walMaxChan := make(chan struct{})
+	var currentTerm int64 = 0
+ 	var index int64 = 0
 
 	persister := &persistence.JSONFilePersister{
 		Path: persistence.DB,
@@ -108,6 +110,8 @@ func NewServer(
 
 	s := &store.Store{
 		Data:      data,
+		CurrentTerm: currentTerm,
+		Index: index,
 		Persister: persister,
 		WAL:       loader,
 	}

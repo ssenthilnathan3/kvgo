@@ -21,7 +21,7 @@ type Node struct {
 	Grpc int
 	Alive atomic.Bool
 
-	Term string
+	Term int64
 	Role RoleType
 }
 

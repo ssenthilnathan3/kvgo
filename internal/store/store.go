@@ -12,6 +12,8 @@ import (
 type Store struct {
 	mu sync.RWMutex
 	Data map[string]persistence.Entry
+	CurrentTerm int64
+	Index int64
 	Persister persistence.Persister
 	WAL *persistence.WALLoader
 }
@@ -40,7 +42,7 @@ func (s *Store) Put(key string, value string) error {
 	var now = time.Now().Unix()
 	timestamp := strconv.FormatInt(now, 10)
 
-	return s.WAL.AppendLog(timestamp, "PUT", key, value)
+	return s.WAL.AppendLog(s.CurrentTerm, s.Index, timestamp, "PUT", key, value)
 }
 
 func (s *Store) Delete(key string) error {
@@ -56,7 +58,7 @@ func (s *Store) Delete(key string) error {
 	timestamp := strconv.FormatInt(now, 10)
 
 	delete(s.Data, key)
-	return s.WAL.AppendLog(timestamp, "DELETE", key, "")
+	return s.WAL.AppendLog(s.CurrentTerm, s.Index, timestamp, "DELETE", key, "")
 }
 
 func (s *Store) Exec(commands []persistence.WAL) error {

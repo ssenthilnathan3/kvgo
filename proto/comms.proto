@@ -30,3 +30,43 @@ message InfoResponse {
 message BroadcastResponse {
   string message = 4;
 }
+
+// Raft
+service RaftService {
+  rpc AppendEntries(AppendRequest) returns (AppendResponse) {}
+  rpc RequestVote(VoteRequest) returns (VoteResponse) {}
+}
+
+message LogEntry {
+  int64 term = 1;
+  int64 index = 2;
+  string command = 3;
+  string key = 4;
+  string value = 5;
+}
+
+message AppendRequest {
+  int64 term = 1;
+  string leader_id = 2;
+  int64 prev_log_index = 3;
+  int64 prev_log_term = 4;
+  repeated LogEntry entries = 5;
+  int64 leader_commit = 6;
+}
+
+message AppendResponse {
+  int64 term = 1;
+  bool success = 2;
+}
+
+message VoteRequest {
+  int64 term = 1;
+  string candidate_id = 2;
+  int64 last_log_index = 3;
+  int64 last_log_term = 4;
+}
+
+message VoteResponse {
+  int64 term = 1;
+  bool vote_granted = 2;
+}
