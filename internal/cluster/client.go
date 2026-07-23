@@ -13,6 +13,7 @@ import (
 type PeerClient struct {
 	conn   *grpc.ClientConn
 	Client pb.CommsServiceClient
+	Raft pb.RaftServiceClient
 	mu sync.Mutex
 }
 
@@ -25,6 +26,7 @@ func ConnectToPeer(node *Node) (*PeerClient, error) {
 	return &PeerClient{
 		conn:   conn,
 		Client: pb.NewCommsServiceClient(conn),
+		Raft:   pb.NewRaftServiceClient(conn),
 	}, nil
 }
 
@@ -36,6 +38,10 @@ func (p *PeerClient) Ping(ctx context.Context) error {
 func (p *PeerClient) Broadcast(ctx context.Context, key, value string) error {
 	_, err := p.Client.Broadcast(ctx, &pb.BroadcastRequest{Message: key + "=" + value})
 	return err
+}
+
+func (p *PeerClient) RequestVote(ctx context.Context, req *pb.VoteRequest) (*pb.VoteResponse, error) {
+	return p.Raft.RequestVote(ctx, req)
 }
 
 func (p *PeerClient) Close() {

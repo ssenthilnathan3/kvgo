@@ -15,7 +15,7 @@ type Store struct {
 	CurrentTerm int64
 	Index int64
 	Persister persistence.Persister
-	WAL *persistence.WALLoader
+	WAL       persistence.WALWriter
 }
 
 func (s *Store) Get(key string) (string, error) {
@@ -38,6 +38,7 @@ func (s *Store) Put(key string, value string) error {
 	defer s.mu.Unlock()
 
 	s.Data[key] = persistence.Entry{Value: value, Timestamp: time.Now().UnixNano()}
+	s.Index++
 
 	var now = time.Now().Unix()
 	timestamp := strconv.FormatInt(now, 10)
@@ -58,6 +59,7 @@ func (s *Store) Delete(key string) error {
 	timestamp := strconv.FormatInt(now, 10)
 
 	delete(s.Data, key)
+	s.Index++
 	return s.WAL.AppendLog(s.CurrentTerm, s.Index, timestamp, "DELETE", key, "")
 }
 
@@ -74,6 +76,14 @@ func (s *Store) Exec(commands []persistence.WAL) error {
 			s.mu.Unlock()
 		default:
 			return fmt.Errorf("No valid command found")
+		}
+		idx, _ := strconv.ParseInt(c.Index, 10, 64)
+		if idx > s.Index {
+			s.Index = idx
+		}
+		term, _ := strconv.ParseInt(c.CurrentTerm, 10, 64)
+		if term > s.CurrentTerm {
+			s.CurrentTerm = term
 		}
 	}
 	return nil

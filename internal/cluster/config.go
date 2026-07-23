@@ -21,8 +21,7 @@ type Node struct {
 	Grpc int
 	Alive atomic.Bool
 
-	Term int64
-	Role RoleType
+	NodeInfo RaftInfo
 }
 
 type Cluster struct {
@@ -30,4 +29,12 @@ type Cluster struct {
 	Self Node
 	Peers []Node
 	Clients map[string]*PeerClient
+}
+
+type RaftInfo struct {
+	CurrentTerm int64
+	VotedFor string
+	CommitIndex int64
+	LastApplied int64
+	Role RoleType
 }

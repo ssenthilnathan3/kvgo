@@ -81,7 +81,7 @@ func NewCluster(nodeID string) (*cluster.Cluster, error) {
 func NewServer(
 	clusterConfig *cluster.Cluster,
 	stopChan chan struct{},
-) (*gin.Engine, *grpc.Server, error) {
+) (*gin.Engine, *grpc.Server, *store.Store, error) {
 
 	walMaxChan := make(chan struct{})
 	var currentTerm int64 = 0
@@ -100,12 +100,12 @@ func NewServer(
 
 	data, err := persister.Load()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
 	wal, err := loader.LoadWAL()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
 	s := &store.Store{
@@ -117,7 +117,7 @@ func NewServer(
 	}
 
 	if err := s.Exec(wal); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
 	h := api.Handler{
@@ -164,15 +164,20 @@ func NewServer(
 		Config: clusterConfig,
 	}
 
-	pb.RegisterCommsServiceServer(grpcServer, grpcSrv)
+	raftSrv := &cluster.RaftServer{
+		Store:  s,
+	}
 
-	return r, grpcServer, nil
+	pb.RegisterCommsServiceServer(grpcServer, grpcSrv)
+	pb.RegisterRaftServiceServer(grpcServer, raftSrv)
+
+	return r, grpcServer, s, nil
 }
 
 func RunServer(clusterConfig *cluster.Cluster) error {
 	stopChan := make(chan struct{})
 
-	r, grpcServer, err := NewServer(clusterConfig, stopChan)
+	r, grpcServer, s, err := NewServer(clusterConfig, stopChan)
 	if err != nil {
 		return fmt.Errorf("Error creating server: %v", err)
 	}
@@ -184,12 +189,41 @@ func RunServer(clusterConfig *cluster.Cluster) error {
 
 	go func() { log.Println(grpcServer.Serve(lis)) }()
 
-	// Heartbeat loop for each peer
+	clusterConfig.ConnectAll()
+
+	go func() {
+		ticker := time.NewTicker(300 * time.Millisecond) // 300 ms
+		for range ticker.C {
+			ctx, cancel := context.WithTimeout(context.Background(), 2 * time.Second)
+			for i := range clusterConfig.Peers {
+				peer := &clusterConfig.Peers[i]
+				client, exists := clusterConfig.Clients[peer.ID]
+				if !exists {
+					continue
+				}
+
+				req := &pb.VoteRequest{
+					Term:         s.CurrentTerm,
+					CandidateId:  clusterConfig.Self.ID,
+					LastLogIndex: s.Index,
+					LastLogTerm:  s.CurrentTerm,
+				}
+				resp, err := client.RequestVote(ctx, req)
+				if err != nil {
+					log.Printf("RequestVote to %s failed: %v", peer.ID, err)
+					continue
+				}
+				log.Printf("Vote from %s: granted=%v term=%d", peer.ID, resp.VoteGranted, resp.Term)
+			}
+			cancel()
+		}
+	}()
+
 	for i := range clusterConfig.Peers {
 		peer := &clusterConfig.Peers[i]
-		client, err := cluster.ConnectToPeer(peer)
-		if err != nil {
-			log.Printf("Failed to connect to peer %s: %v", peer.ID, err)
+		client, exists := clusterConfig.Clients[peer.ID]
+		if !exists {
+			log.Printf("No cached client for peer %s, skipping health check", peer.ID)
 			continue
 		}
 
@@ -208,8 +242,6 @@ func RunServer(clusterConfig *cluster.Cluster) error {
 			}
 		}(client, peer)
 	}
-
-	clusterConfig.ConnectAll()
 
 	srv := &http.Server{
 		Addr:    ":" + strconv.Itoa(clusterConfig.Self.Port),
