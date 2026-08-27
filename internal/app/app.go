@@ -67,10 +67,10 @@ func NewCluster(nodeID string) (*cluster.Cluster, error) {
 
 	cluster_cons := &cluster.Cluster{
 		Self: cluster.Node{
-			ID:    self.ID,
-			Host:  self.Host,
-			Port:  self.Port,
-			Grpc:  self.Grpc,
+			ID:   self.ID,
+			Host: self.Host,
+			Port: self.Port,
+			Grpc: self.Grpc,
 		},
 		Peers: peers,
 	}
@@ -85,7 +85,7 @@ func NewServer(
 
 	walMaxChan := make(chan struct{})
 	var currentTerm int64 = 0
- 	var index int64 = 0
+	var index int64 = 0
 
 	persister := &persistence.JSONFilePersister{
 		Path: persistence.DB,
@@ -109,11 +109,11 @@ func NewServer(
 	}
 
 	s := &store.Store{
-		Data:      data,
+		Data:        data,
 		CurrentTerm: currentTerm,
-		Index: index,
-		Persister: persister,
-		WAL:       loader,
+		Index:       index,
+		Persister:   persister,
+		WAL:         loader,
 	}
 
 	if err := s.Exec(wal); err != nil {
@@ -164,8 +164,19 @@ func NewServer(
 		Config: clusterConfig,
 	}
 
+	raftNode := cluster.NewRaftNode(clusterConfig.Self.ID, clusterConfig, func(entry *pb.LogEntry) error {
+		switch entry.Command {
+		case "PUT":
+			return s.Put(entry.Key, entry.Value)
+		case "DELETE":
+			return s.Delete(entry.Key)
+		default:
+			return fmt.Errorf("unknown raft command %q", entry.Command)
+		}
+	})
+	clusterConfig.Raft = raftNode
 	raftSrv := &cluster.RaftServer{
-		Store:  s,
+		Node: raftNode,
 	}
 
 	pb.RegisterCommsServiceServer(grpcServer, grpcSrv)
@@ -177,7 +188,7 @@ func NewServer(
 func RunServer(clusterConfig *cluster.Cluster) error {
 	stopChan := make(chan struct{})
 
-	r, grpcServer, s, err := NewServer(clusterConfig, stopChan)
+	r, grpcServer, _, err := NewServer(clusterConfig, stopChan)
 	if err != nil {
 		return fmt.Errorf("Error creating server: %v", err)
 	}
@@ -190,34 +201,9 @@ func RunServer(clusterConfig *cluster.Cluster) error {
 	go func() { log.Println(grpcServer.Serve(lis)) }()
 
 	clusterConfig.ConnectAll()
-
-	go func() {
-		ticker := time.NewTicker(300 * time.Millisecond) // 300 ms
-		for range ticker.C {
-			ctx, cancel := context.WithTimeout(context.Background(), 2 * time.Second)
-			for i := range clusterConfig.Peers {
-				peer := &clusterConfig.Peers[i]
-				client, exists := clusterConfig.Clients[peer.ID]
-				if !exists {
-					continue
-				}
-
-				req := &pb.VoteRequest{
-					Term:         s.CurrentTerm,
-					CandidateId:  clusterConfig.Self.ID,
-					LastLogIndex: s.Index,
-					LastLogTerm:  s.CurrentTerm,
-				}
-				resp, err := client.RequestVote(ctx, req)
-				if err != nil {
-					log.Printf("RequestVote to %s failed: %v", peer.ID, err)
-					continue
-				}
-				log.Printf("Vote from %s: granted=%v term=%d", peer.ID, resp.VoteGranted, resp.Term)
-			}
-			cancel()
-		}
-	}()
+	raftCtx, stopRaft := context.WithCancel(context.Background())
+	defer stopRaft()
+	clusterConfig.Raft.Start(raftCtx)
 
 	for i := range clusterConfig.Peers {
 		peer := &clusterConfig.Peers[i]

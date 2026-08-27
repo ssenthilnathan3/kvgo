@@ -88,12 +88,9 @@ func TestReplicateNoPeers(t *testing.T) {
 }
 
 func TestReplicatePeerNotAlive(t *testing.T) {
-	peer := Node{ID: "p1"}
-	peer.Alive.Store(false)
-
 	c := &Cluster{
 		Self:    Node{ID: "self"},
-		Peers:   []Node{peer},
+		Peers:   []Node{{ID: "p1"}},
 		Clients: map[string]*PeerClient{},
 	}
 	err := c.Replicate("key", "value")
