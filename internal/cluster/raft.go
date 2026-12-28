@@ -39,10 +39,20 @@ type RaftNode struct {
 	electionMax time.Duration
 	heartbeat   time.Duration
 	resetCh     chan struct{}
+	storage     RaftStorage
+	failed      error
 }
 
 func NewRaftNode(id string, transport RaftTransport, apply func(*pb.LogEntry) error) *RaftNode {
-	return &RaftNode{
+	node, err := NewRaftNodeWithStorage(id, transport, apply, nil)
+	if err != nil {
+		panic(err)
+	}
+	return node
+}
+
+func NewRaftNodeWithStorage(id string, transport RaftTransport, apply func(*pb.LogEntry) error, storage RaftStorage) (*RaftNode, error) {
+	node := &RaftNode{
 		id:          id,
 		transport:   transport,
 		apply:       apply,
@@ -54,7 +64,48 @@ func NewRaftNode(id string, transport RaftTransport, apply func(*pb.LogEntry) er
 		electionMax: 600 * time.Millisecond,
 		heartbeat:   100 * time.Millisecond,
 		resetCh:     make(chan struct{}, 1),
+		storage:     storage,
 	}
+	if storage == nil {
+		return node, nil
+	}
+
+	state, err := storage.Load()
+	if err != nil {
+		return nil, err
+	}
+	if len(state.Log) > 0 {
+		node.log = cloneEntries(state.Log)
+	}
+	if node.log[0].Index != 0 || node.log[0].Term != 0 {
+		return nil, errors.New("raft: persisted log is missing sentinel entry")
+	}
+	node.currentTerm = state.CurrentTerm
+	node.votedFor = state.VotedFor
+	node.commitIndex = state.CommitIndex
+	node.lastApplied = state.LastApplied
+	if node.commitIndex >= int64(len(node.log)) || node.lastApplied > node.commitIndex {
+		return nil, errors.New("raft: invalid persisted commit state")
+	}
+	return node, nil
+}
+
+func (r *RaftNode) persistLocked() error {
+	if r.storage == nil {
+		return nil
+	}
+	state := RaftPersistentState{
+		CurrentTerm: r.currentTerm,
+		VotedFor:    r.votedFor,
+		Log:         cloneEntries(r.log),
+		CommitIndex: r.commitIndex,
+		LastApplied: r.lastApplied,
+	}
+	if err := r.storage.Save(state); err != nil {
+		r.failed = err
+		return err
+	}
+	return nil
 }
 
 func (r *RaftNode) Start(ctx context.Context) {
@@ -108,12 +159,21 @@ func (r *RaftNode) electionTimeout() time.Duration {
 
 func (r *RaftNode) startElection(ctx context.Context) {
 	r.mu.Lock()
+	if r.failed != nil {
+		r.mu.Unlock()
+		return
+	}
 	r.role = Candidate
 	r.currentTerm++
 	term := r.currentTerm
 	r.votedFor = r.id
 	r.leaderID = ""
-	last := r.log[len(r.log)-1]
+	last := cloneEntry(r.log[len(r.log)-1])
+	if err := r.persistLocked(); err != nil {
+		r.role = Follower
+		r.mu.Unlock()
+		return
+	}
 	r.mu.Unlock()
 
 	peers := r.transport.PeerIDs()
@@ -139,6 +199,7 @@ func (r *RaftNode) startElection(ctx context.Context) {
 			r.mu.Lock()
 			if resp.Term > r.currentTerm {
 				r.becomeFollowerLocked(resp.Term, "")
+				_ = r.persistLocked()
 				r.mu.Unlock()
 				return
 			}
@@ -208,6 +269,11 @@ func (r *RaftNode) RequestVote(_ context.Context, req *pb.VoteRequest) (*pb.Vote
 	grant := upToDate && (r.votedFor == "" || r.votedFor == req.CandidateId)
 	if grant {
 		r.votedFor = req.CandidateId
+	}
+	if err := r.persistLocked(); err != nil {
+		return nil, err
+	}
+	if grant {
 		r.signalReset()
 	}
 	return &pb.VoteResponse{Term: r.currentTerm, VoteGranted: grant}, nil
@@ -221,6 +287,9 @@ func (r *RaftNode) AppendEntries(_ context.Context, req *pb.AppendRequest) (*pb.
 		return &pb.AppendResponse{Term: r.currentTerm}, nil
 	}
 	r.becomeFollowerLocked(req.Term, req.LeaderId)
+	if err := r.persistLocked(); err != nil {
+		return nil, err
+	}
 	r.signalReset()
 	if req.PrevLogIndex < 0 || req.PrevLogIndex >= int64(len(r.log)) ||
 		r.log[req.PrevLogIndex].Term != req.PrevLogTerm {
@@ -239,9 +308,15 @@ func (r *RaftNode) AppendEntries(_ context.Context, req *pb.AppendRequest) (*pb.
 			r.log = append(r.log, copyEntry)
 		}
 	}
+	if err := r.persistLocked(); err != nil {
+		return nil, err
+	}
 	if req.LeaderCommit > r.commitIndex {
 		r.commitIndex = min(req.LeaderCommit, int64(len(r.log)-1))
 		if err := r.applyCommittedLocked(); err != nil {
+			return nil, err
+		}
+		if err := r.persistLocked(); err != nil {
 			return nil, err
 		}
 	}
@@ -258,10 +333,18 @@ func (r *RaftNode) Propose(command, key, value string) error {
 		Term: r.currentTerm, Index: int64(len(r.log)), Command: command, Key: key, Value: value,
 	}
 	r.log = append(r.log, entry)
+	if err := r.persistLocked(); err != nil {
+		r.log = r.log[:len(r.log)-1]
+		r.mu.Unlock()
+		return err
+	}
 	singleNode := len(r.transport.PeerIDs()) == 0
 	if singleNode {
 		r.commitIndex = entry.Index
 		err := r.applyCommittedLocked()
+		if err == nil {
+			err = r.persistLocked()
+		}
 		r.mu.Unlock()
 		return err
 	}
@@ -306,6 +389,7 @@ func (r *RaftNode) replicatePeer(ctx context.Context, peerID string) {
 	defer r.mu.Unlock()
 	if resp.Term > r.currentTerm {
 		r.becomeFollowerLocked(resp.Term, "")
+		_ = r.persistLocked()
 		r.signalReset()
 		return
 	}
@@ -337,7 +421,13 @@ func (r *RaftNode) advanceCommitLocked() {
 		}
 		if votes >= majority {
 			r.commitIndex = index
-			_ = r.applyCommittedLocked()
+			if err := r.applyCommittedLocked(); err != nil {
+				r.failed = err
+				return
+			}
+			if err := r.persistLocked(); err != nil {
+				return
+			}
 			return
 		}
 	}

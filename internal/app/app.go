@@ -158,16 +158,17 @@ func NewServer(
 		Config: clusterConfig,
 	}
 
-	raftNode := cluster.NewRaftNode(clusterConfig.Self.ID, clusterConfig, func(entry *pb.LogEntry) error {
-		switch entry.Command {
-		case "PUT":
-			return s.Put(entry.Key, entry.Value)
-		case "DELETE":
-			return s.Delete(entry.Key)
-		default:
-			return fmt.Errorf("unknown raft command %q", entry.Command)
-		}
-	})
+	raftNode, err := cluster.NewRaftNodeWithStorage(
+		clusterConfig.Self.ID,
+		clusterConfig,
+		func(entry *pb.LogEntry) error {
+			return s.Apply(entry.Term, entry.Index, entry.Command, entry.Key, entry.Value)
+		},
+		&cluster.FileRaftStorage{Path: "raft-state.json"},
+	)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("load raft state: %w", err)
+	}
 	clusterConfig.Raft = raftNode
 	raftSrv := &cluster.RaftServer{
 		Node: raftNode,
