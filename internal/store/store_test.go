@@ -8,15 +8,17 @@ import (
 )
 
 type mockPersister struct {
-	data map[string]persistence.Entry
+	data     map[string]persistence.Entry
+	snapshot persistence.Snapshot
 }
 
-func (m *mockPersister) Load() (map[string]persistence.Entry, error) {
-	return m.data, nil
+func (m *mockPersister) Load() (persistence.Snapshot, error) {
+	return persistence.Snapshot{Data: m.data}, nil
 }
 
-func (m *mockPersister) Save(data map[string]persistence.Entry) error {
-	m.data = data
+func (m *mockPersister) Save(snapshot persistence.Snapshot) error {
+	m.snapshot = snapshot
+	m.data = snapshot.Data
 	return nil
 }
 
@@ -26,7 +28,7 @@ func (m *mockWAL) AppendLog(currentTerm, index int64, timestamp, command, key, v
 	return nil
 }
 func (m *mockWAL) LoadWAL() ([]persistence.WAL, error) { return nil, nil }
-func (m *mockWAL) TruncateLog() error                   { return nil }
+func (m *mockWAL) TruncateLog() error                  { return nil }
 
 func TestPutAndGet(t *testing.T) {
 	s := &Store{
@@ -107,8 +109,8 @@ func TestExec(t *testing.T) {
 	}
 
 	commands := []persistence.WAL{
-		{Command: "PUT", Key: "a", Value: persistence.Entry{Value: "1"}},
-		{Command: "DELETE", Key: "a"},
+		{Command: "PUT", Key: "a", Index: "1", CurrentTerm: "1", Value: persistence.Entry{Value: "1", Timestamp: 1}},
+		{Command: "DELETE", Key: "a", Index: "2", CurrentTerm: "1"},
 	}
 
 	if err := s.Exec(commands); err != nil {
@@ -165,6 +167,7 @@ func TestIndexIncrement(t *testing.T) {
 func TestExecUpdatesIndexAndTerm(t *testing.T) {
 	s := &Store{
 		Data:      make(map[string]persistence.Entry),
+		Index:     4,
 		Persister: &mockPersister{data: make(map[string]persistence.Entry)},
 		WAL:       &mockWAL{},
 	}

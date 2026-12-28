@@ -83,9 +83,7 @@ func NewServer(
 	stopChan chan struct{},
 ) (*gin.Engine, *grpc.Server, *store.Store, error) {
 
-	walMaxChan := make(chan struct{})
-	var currentTerm int64 = 0
-	var index int64 = 0
+	walMaxChan := make(chan struct{}, 1)
 
 	persister := &persistence.JSONFilePersister{
 		Path: persistence.DB,
@@ -98,7 +96,7 @@ func NewServer(
 		WALChan:  walMaxChan,
 	}
 
-	data, err := persister.Load()
+	snapshot, err := persister.Load()
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -109,9 +107,9 @@ func NewServer(
 	}
 
 	s := &store.Store{
-		Data:        data,
-		CurrentTerm: currentTerm,
-		Index:       index,
+		Data:        snapshot.Data,
+		CurrentTerm: snapshot.CurrentTerm,
+		Index:       snapshot.Index,
 		Persister:   persister,
 		WAL:         loader,
 	}
@@ -138,12 +136,8 @@ func NewServer(
 		for {
 			select {
 			case <-walMaxChan:
-				if err := s.TakeSnap(); err != nil {
-					log.Printf("snapshot error: %v", err)
-				}
-
-				if err := s.WAL.TruncateLog(); err != nil {
-					log.Printf("wal truncation error: %v", err)
+				if err := s.Checkpoint(); err != nil {
+					log.Printf("checkpoint error: %v", err)
 				}
 
 			case <-stopChan:

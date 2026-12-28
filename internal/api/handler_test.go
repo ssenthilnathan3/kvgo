@@ -17,7 +17,7 @@ func setupRouter(s *store.Store) *gin.Engine {
 	r := gin.New()
 
 	h := Handler{
-		Store: s,
+		Store:     s,
 		Replicate: func(key, value string) {},
 	}
 
@@ -152,10 +152,10 @@ func TestDeleteKeyMissing(t *testing.T) {
 
 type nopPersister struct{}
 
-func (n *nopPersister) Load() (map[string]persistence.Entry, error) {
-	return make(map[string]persistence.Entry), nil
+func (n *nopPersister) Load() (persistence.Snapshot, error) {
+	return persistence.Snapshot{Data: make(map[string]persistence.Entry)}, nil
 }
-func (n *nopPersister) Save(map[string]persistence.Entry) error { return nil }
+func (n *nopPersister) Save(persistence.Snapshot) error { return nil }
 
 type nopWAL struct{}
 
@@ -163,4 +163,4 @@ func (n *nopWAL) AppendLog(currentTerm, index int64, timestamp, command, key, va
 	return nil
 }
 func (n *nopWAL) LoadWAL() ([]persistence.WAL, error) { return nil, nil }
-func (n *nopWAL) TruncateLog() error                   { return nil }
+func (n *nopWAL) TruncateLog() error                  { return nil }

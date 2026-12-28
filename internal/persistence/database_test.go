@@ -12,8 +12,8 @@ func TestJSONFilePersisterLoadMissingFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if len(data) != 0 {
-		t.Fatalf("expected empty map, got %d entries", len(data))
+	if len(data.Data) != 0 {
+		t.Fatalf("expected empty map, got %d entries", len(data.Data))
 	}
 }
 
@@ -25,7 +25,7 @@ func TestJSONFilePersisterSaveAndLoad(t *testing.T) {
 		"key1": {Value: "value1", Timestamp: 1234567890},
 	}
 
-	if err := p.Save(data); err != nil {
+	if err := p.Save(Snapshot{Data: data, CurrentTerm: 2, Index: 3}); err != nil {
 		t.Fatalf("save failed: %v", err)
 	}
 
@@ -34,11 +34,14 @@ func TestJSONFilePersisterSaveAndLoad(t *testing.T) {
 		t.Fatalf("load failed: %v", err)
 	}
 
-	if len(loaded) != 1 {
-		t.Fatalf("expected 1 entry, got %d", len(loaded))
+	if len(loaded.Data) != 1 {
+		t.Fatalf("expected 1 entry, got %d", len(loaded.Data))
 	}
-	if loaded["key1"].Value != "value1" {
-		t.Fatalf("expected value1, got %s", loaded["key1"].Value)
+	if loaded.Data["key1"].Value != "value1" {
+		t.Fatalf("expected value1, got %s", loaded.Data["key1"].Value)
+	}
+	if loaded.CurrentTerm != 2 || loaded.Index != 3 {
+		t.Fatalf("snapshot metadata was not preserved: %+v", loaded)
 	}
 }
 
@@ -141,8 +144,8 @@ func TestWALLoaderTruncateLog(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load after truncate failed: %v", err)
 	}
-	if len(logs) != 3 {
-		t.Fatalf("expected 3 logs after truncate, got %d", len(logs))
+	if len(logs) != 0 {
+		t.Fatalf("expected an empty WAL after checkpoint truncation, got %d", len(logs))
 	}
 }
 

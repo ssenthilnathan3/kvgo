@@ -1,7 +1,6 @@
 package persistence
 
 import (
-	"bufio"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -36,38 +35,52 @@ type WALLoader struct {
 	WALChan  chan struct{}
 }
 
+type Snapshot struct {
+	Data        map[string]Entry `json:"data"`
+	CurrentTerm int64            `json:"current_term"`
+	Index       int64            `json:"index"`
+}
+
 type Persister interface {
-	Load() (map[string]Entry, error)
-	Save(map[string]Entry) error
+	Load() (Snapshot, error)
+	Save(Snapshot) error
 }
 
 type JSONFilePersister struct {
 	Path string
 }
 
-func (p *JSONFilePersister) Load() (map[string]Entry, error) {
-	data := make(map[string]Entry)
+func (p *JSONFilePersister) Load() (Snapshot, error) {
+	empty := Snapshot{Data: make(map[string]Entry)}
 
 	file, err := os.ReadFile(p.Path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return data, nil
+			return empty, nil
 		}
-		return nil, err
+		return Snapshot{}, err
 	}
-
 	if len(file) == 0 {
-		return data, nil
+		return empty, nil
 	}
 
-	if err := json.Unmarshal(file, &data); err != nil {
-		return nil, err
+	var snapshot Snapshot
+	if err := json.Unmarshal(file, &snapshot); err == nil && snapshot.Data != nil {
+		return snapshot, nil
 	}
-	return data, nil
+
+	// Backward compatibility for snapshots that contained only the data map.
+	if err := json.Unmarshal(file, &empty.Data); err != nil {
+		return Snapshot{}, err
+	}
+	return empty, nil
 }
 
-func (p *JSONFilePersister) Save(data map[string]Entry) error {
-	encoded, err := json.MarshalIndent(data, "", " ")
+func (p *JSONFilePersister) Save(snapshot Snapshot) error {
+	if snapshot.Data == nil {
+		snapshot.Data = make(map[string]Entry)
+	}
+	encoded, err := json.MarshalIndent(snapshot, "", " ")
 	if err != nil {
 		return err
 	}
@@ -272,64 +285,17 @@ func (ld *WALLoader) TruncateLog() error {
 	ld.mu.Lock()
 	defer ld.mu.Unlock()
 
-	if _, err := os.Stat(ld.WALPath); os.IsNotExist(err) {
-		ld.WALIndex = 0
-		return nil
-	}
-
-	inputFile, err := os.Open(ld.WALPath)
+	f, err := os.OpenFile(ld.WALPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
 	if err != nil {
-		return fmt.Errorf("open WAL: %w", err)
+		return fmt.Errorf("truncate WAL: %w", err)
 	}
-
-	var lines []string
-	scanner := bufio.NewScanner(inputFile)
-	for scanner.Scan() {
-		if line := strings.TrimSpace(scanner.Text()); line != "" {
-			lines = append(lines, line)
-		}
-	}
-	if err := scanner.Err(); err != nil {
-		inputFile.Close()
-		return fmt.Errorf("read WAL: %w", err)
-	}
-	if err := inputFile.Close(); err != nil {
+	if err := f.Sync(); err != nil {
+		f.Close()
 		return err
 	}
-
-	if ld.WALMax <= 0 || len(lines) <= int(ld.WALMax) {
-		ld.WALIndex = int64(len(lines))
-		return nil
-	}
-	lines = lines[len(lines)-int(ld.WALMax):]
-
-	tempPath := ld.WALPath + ".tmp"
-	tempFile, err := os.OpenFile(tempPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
-	if err != nil {
-		return fmt.Errorf("create temporary WAL: %w", err)
-	}
-	writer := bufio.NewWriter(tempFile)
-	for _, line := range lines {
-		if _, err := writer.WriteString(line + "\n"); err != nil {
-			tempFile.Close()
-			return fmt.Errorf("write temporary WAL: %w", err)
-		}
-	}
-	if err := writer.Flush(); err != nil {
-		tempFile.Close()
-		return fmt.Errorf("flush temporary WAL: %w", err)
-	}
-	if err := tempFile.Sync(); err != nil {
-		tempFile.Close()
+	if err := f.Close(); err != nil {
 		return err
 	}
-	if err := tempFile.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tempPath, ld.WALPath); err != nil {
-		return fmt.Errorf("replace WAL: %w", err)
-	}
-
-	ld.WALIndex = int64(len(lines))
+	ld.WALIndex = 0
 	return nil
 }
