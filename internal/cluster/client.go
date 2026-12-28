@@ -2,11 +2,13 @@ package cluster
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"sync"
 
 	pb "github.com/ssenthilnathan3/kvgo/proto"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 )
 
@@ -17,9 +19,15 @@ type PeerClient struct {
 	mu     sync.Mutex
 }
 
-func ConnectToPeer(node *Node) (*PeerClient, error) {
+func ConnectToPeer(node *Node, tlsConfig *tls.Config) (*PeerClient, error) {
 	addr := fmt.Sprintf("%s:%d", node.Host, node.Grpc)
-	conn, err := grpc.Dial(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	transportCredentials := credentials.TransportCredentials(insecure.NewCredentials())
+	if tlsConfig != nil {
+		peerTLS := tlsConfig.Clone()
+		peerTLS.ServerName = node.Host
+		transportCredentials = credentials.NewTLS(peerTLS)
+	}
+	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(transportCredentials))
 	if err != nil {
 		return nil, err
 	}

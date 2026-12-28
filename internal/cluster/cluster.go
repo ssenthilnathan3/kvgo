@@ -8,14 +8,25 @@ import (
 )
 
 func (c *Cluster) ConnectAll() {
-	c.Clients = make(map[string]*PeerClient)
-
+	clients := make(map[string]*PeerClient)
 	for i := range c.Peers {
-		client, err := ConnectToPeer(&c.Peers[i])
+		client, err := ConnectToPeer(&c.Peers[i], c.ClientTLS)
 		if err != nil {
 			continue
 		}
-		c.Clients[c.Peers[i].ID] = client
+		clients[c.Peers[i].ID] = client
+	}
+	c.mu.Lock()
+	c.Clients = clients
+	c.mu.Unlock()
+}
+
+func (c *Cluster) Close() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for id, client := range c.Clients {
+		client.Close()
+		delete(c.Clients, id)
 	}
 }
 
@@ -28,7 +39,9 @@ func (c *Cluster) PeerIDs() []string {
 }
 
 func (c *Cluster) RequestVote(ctx context.Context, peerID string, req *pb.VoteRequest) (*pb.VoteResponse, error) {
+	c.mu.RLock()
 	client, ok := c.Clients[peerID]
+	c.mu.RUnlock()
 	if !ok {
 		return nil, fmt.Errorf("raft client for peer %q is unavailable", peerID)
 	}
@@ -36,7 +49,9 @@ func (c *Cluster) RequestVote(ctx context.Context, peerID string, req *pb.VoteRe
 }
 
 func (c *Cluster) AppendEntries(ctx context.Context, peerID string, req *pb.AppendRequest) (*pb.AppendResponse, error) {
+	c.mu.RLock()
 	client, ok := c.Clients[peerID]
+	c.mu.RUnlock()
 	if !ok {
 		return nil, fmt.Errorf("raft client for peer %q is unavailable", peerID)
 	}

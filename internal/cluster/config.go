@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"crypto/tls"
 	"sync"
 	"sync/atomic"
 )
@@ -25,11 +26,12 @@ type Node struct {
 }
 
 type Cluster struct {
-	mu      sync.RWMutex
-	Self    Node
-	Peers   []Node
-	Clients map[string]*PeerClient
-	Raft    *RaftNode
+	mu        sync.RWMutex
+	Self      Node
+	Peers     []Node
+	Clients   map[string]*PeerClient
+	Raft      *RaftNode
+	ClientTLS *tls.Config
 }
 
 type RaftInfo struct {
