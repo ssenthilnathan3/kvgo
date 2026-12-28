@@ -75,30 +75,6 @@ func TestNodeAlive(t *testing.T) {
 	}
 }
 
-func TestReplicateNoPeers(t *testing.T) {
-	c := &Cluster{
-		Self:    Node{ID: "self"},
-		Peers:   []Node{},
-		Clients: map[string]*PeerClient{},
-	}
-	err := c.Replicate("key", "value")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-}
-
-func TestReplicatePeerNotAlive(t *testing.T) {
-	c := &Cluster{
-		Self:    Node{ID: "self"},
-		Peers:   []Node{{ID: "p1"}},
-		Clients: map[string]*PeerClient{},
-	}
-	err := c.Replicate("key", "value")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-}
-
 func TestWALStruct(t *testing.T) {
 	w := persistence.WAL{
 		Command:     "PUT",

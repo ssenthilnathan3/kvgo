@@ -2,12 +2,14 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	"github.com/ssenthilnathan3/kvgo/internal/cluster"
 	"github.com/ssenthilnathan3/kvgo/internal/persistence"
 	"github.com/ssenthilnathan3/kvgo/internal/store"
 )
@@ -17,8 +19,17 @@ func setupRouter(s *store.Store) *gin.Engine {
 	r := gin.New()
 
 	h := Handler{
-		Store:     s,
-		Replicate: func(key, value string) {},
+		Store: s,
+		Propose: func(_ context.Context, command, key, value string) error {
+			switch command {
+			case "PUT":
+				return s.Put(key, value)
+			case "DELETE":
+				return s.Delete(key)
+			default:
+				return nil
+			}
+		},
 	}
 
 	r.POST("/keys", h.CreateKey)
@@ -52,6 +63,36 @@ func TestCreateKey(t *testing.T) {
 	}
 	if val != "world" {
 		t.Fatalf("expected world, got %s", val)
+	}
+}
+
+func TestCreateKeyRejectsFollower(t *testing.T) {
+	s := &store.Store{
+		Data:      make(map[string]persistence.Entry),
+		Persister: &nopPersister{},
+		WAL:       &nopWAL{},
+	}
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	h := Handler{
+		Store: s,
+		Propose: func(context.Context, string, string, string) error {
+			return cluster.ErrNotLeader
+		},
+	}
+	r.POST("/keys", h.CreateKey)
+
+	body, _ := json.Marshal(map[string]string{"hello": "world"})
+	req := httptest.NewRequest(http.MethodPost, "/keys", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+
+	if w.Code != http.StatusConflict {
+		t.Fatalf("expected 409, got %d: %s", w.Code, w.Body.String())
+	}
+	if _, err := s.Get("hello"); err == nil {
+		t.Fatal("follower applied a rejected write")
 	}
 }
 

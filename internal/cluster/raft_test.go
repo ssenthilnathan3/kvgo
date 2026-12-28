@@ -151,7 +151,7 @@ func TestProposalCommitsAfterMajorityReplication(t *testing.T) {
 	for node.State().Role != Leader && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
-	if err := node.Propose("PUT", "key", "value"); err != nil {
+	if err := node.Propose(context.Background(), "PUT", "key", "value"); err != nil {
 		t.Fatal(err)
 	}
 	for time.Now().Before(deadline) {

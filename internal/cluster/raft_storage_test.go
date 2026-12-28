@@ -41,7 +41,7 @@ func TestRaftVoteAndLogSurviveRestart(t *testing.T) {
 	if restarted.State().Role != Leader {
 		t.Fatalf("single node did not become leader: %+v", restarted.State())
 	}
-	if err := restarted.Propose("PUT", "key", "value"); err != nil {
+	if err := restarted.Propose(context.Background(), "PUT", "key", "value"); err != nil {
 		t.Fatal(err)
 	}
 

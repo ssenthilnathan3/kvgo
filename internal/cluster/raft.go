@@ -41,6 +41,7 @@ type RaftNode struct {
 	resetCh     chan struct{}
 	storage     RaftStorage
 	failed      error
+	pending     map[int64]chan error
 }
 
 func NewRaftNode(id string, transport RaftTransport, apply func(*pb.LogEntry) error) *RaftNode {
@@ -65,6 +66,7 @@ func NewRaftNodeWithStorage(id string, transport RaftTransport, apply func(*pb.L
 		heartbeat:   100 * time.Millisecond,
 		resetCh:     make(chan struct{}, 1),
 		storage:     storage,
+		pending:     make(map[int64]chan error),
 	}
 	if storage == nil {
 		return node, nil
@@ -238,12 +240,16 @@ func (r *RaftNode) becomeLeader(term int64) {
 }
 
 func (r *RaftNode) becomeFollowerLocked(term int64, leaderID string) {
+	wasLeader := r.role == Leader
 	if term > r.currentTerm {
 		r.currentTerm = term
 		r.votedFor = ""
 	}
 	r.role = Follower
 	r.leaderID = leaderID
+	if wasLeader {
+		r.failPendingLocked(ErrNotLeader)
+	}
 }
 
 func (r *RaftNode) signalReset() {
@@ -323,8 +329,13 @@ func (r *RaftNode) AppendEntries(_ context.Context, req *pb.AppendRequest) (*pb.
 	return &pb.AppendResponse{Term: r.currentTerm, Success: true}, nil
 }
 
-func (r *RaftNode) Propose(command, key, value string) error {
+func (r *RaftNode) Propose(ctx context.Context, command, key, value string) error {
 	r.mu.Lock()
+	if r.failed != nil {
+		err := r.failed
+		r.mu.Unlock()
+		return err
+	}
 	if r.role != Leader {
 		r.mu.Unlock()
 		return ErrNotLeader
@@ -333,24 +344,38 @@ func (r *RaftNode) Propose(command, key, value string) error {
 		Term: r.currentTerm, Index: int64(len(r.log)), Command: command, Key: key, Value: value,
 	}
 	r.log = append(r.log, entry)
+	result := make(chan error, 1)
+	r.pending[entry.Index] = result
 	if err := r.persistLocked(); err != nil {
+		delete(r.pending, entry.Index)
 		r.log = r.log[:len(r.log)-1]
 		r.mu.Unlock()
 		return err
 	}
-	singleNode := len(r.transport.PeerIDs()) == 0
-	if singleNode {
+	if len(r.transport.PeerIDs()) == 0 {
 		r.commitIndex = entry.Index
 		err := r.applyCommittedLocked()
 		if err == nil {
 			err = r.persistLocked()
 		}
+		r.completePendingLocked(err)
 		r.mu.Unlock()
 		return err
 	}
 	r.mu.Unlock()
-	r.replicateAll(context.Background())
-	return nil
+
+	r.replicateAll(ctx)
+	select {
+	case err := <-result:
+		return err
+	case <-ctx.Done():
+		r.mu.Lock()
+		if r.pending[entry.Index] == result {
+			delete(r.pending, entry.Index)
+		}
+		r.mu.Unlock()
+		return ctx.Err()
+	}
 }
 
 func (r *RaftNode) replicateAll(ctx context.Context) {
@@ -421,13 +446,14 @@ func (r *RaftNode) advanceCommitLocked() {
 		}
 		if votes >= majority {
 			r.commitIndex = index
-			if err := r.applyCommittedLocked(); err != nil {
+			err := r.applyCommittedLocked()
+			if err == nil {
+				err = r.persistLocked()
+			}
+			if err != nil {
 				r.failed = err
-				return
 			}
-			if err := r.persistLocked(); err != nil {
-				return
-			}
+			r.completePendingLocked(err)
 			return
 		}
 	}
@@ -444,6 +470,29 @@ func (r *RaftNode) applyCommittedLocked() error {
 		}
 	}
 	return nil
+}
+
+func (r *RaftNode) completePendingLocked(applyErr error) {
+	for index, result := range r.pending {
+		if index > r.commitIndex {
+			continue
+		}
+		err := applyErr
+		if applyErr == nil && index > r.lastApplied {
+			err = errors.New("raft: committed entry was not applied")
+		}
+		result <- err
+		close(result)
+		delete(r.pending, index)
+	}
+}
+
+func (r *RaftNode) failPendingLocked(err error) {
+	for index, result := range r.pending {
+		result <- err
+		close(result)
+		delete(r.pending, index)
+	}
 }
 
 func cloneEntries(entries []*pb.LogEntry) []*pb.LogEntry {

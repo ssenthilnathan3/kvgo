@@ -120,8 +120,13 @@ func NewServer(
 
 	h := api.Handler{
 		Store: s,
-		Replicate: func(key, value string) {
-			clusterConfig.Replicate(key, value)
+		Propose: func(ctx context.Context, command, key, value string) error {
+			if clusterConfig.Raft == nil {
+				return cluster.ErrNotLeader
+			}
+			proposalCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			return clusterConfig.Raft.Propose(proposalCtx, command, key, value)
 		},
 	}
 
@@ -153,10 +158,7 @@ func NewServer(
 	r.GET("/keys/:key", h.GetKey)
 	r.DELETE("/keys/:key", h.DeleteKey)
 
-	grpcSrv := &cluster.CommsServer{
-		Store:  s,
-		Config: clusterConfig,
-	}
+	grpcSrv := &cluster.CommsServer{Config: clusterConfig}
 
 	raftNode, err := cluster.NewRaftNodeWithStorage(
 		clusterConfig.Self.ID,
