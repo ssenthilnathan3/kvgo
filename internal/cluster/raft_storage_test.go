@@ -8,6 +8,48 @@ import (
 	pb "github.com/ssenthilnathan3/kvgo/proto"
 )
 
+type countingRaftStorage struct {
+	state RaftPersistentState
+	saves int
+}
+
+func (s *countingRaftStorage) Load() (RaftPersistentState, error) { return s.state, nil }
+func (s *countingRaftStorage) Save(state RaftPersistentState) error {
+	s.state = state
+	s.saves++
+	return nil
+}
+
+func TestHeartbeatDoesNotRewriteUnchangedRaftState(t *testing.T) {
+	storage := &countingRaftStorage{}
+	node, err := NewRaftNodeWithStorage("node1", &fakeRaftTransport{}, nil, storage)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	response, err := node.AppendEntries(context.Background(), &pb.AppendRequest{
+		Term: 0, LeaderId: "leader", PrevLogIndex: 0, PrevLogTerm: 0,
+	})
+	if err != nil || !response.Success {
+		t.Fatalf("heartbeat = %+v, err = %v", response, err)
+	}
+	if storage.saves != 0 {
+		t.Fatalf("unchanged heartbeat caused %d durable writes", storage.saves)
+	}
+
+	_, err = node.AppendEntries(context.Background(), &pb.AppendRequest{
+		Term: 1, LeaderId: "leader", PrevLogIndex: 0, PrevLogTerm: 0,
+		Entries:      []*pb.LogEntry{{Term: 1, Index: 1, Command: "PUT", Key: "key", Value: "value"}},
+		LeaderCommit: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if storage.saves != 1 {
+		t.Fatalf("term, log, and commit update caused %d durable writes, want 1", storage.saves)
+	}
+}
+
 func TestRaftVoteAndLogSurviveRestart(t *testing.T) {
 	storage := &FileRaftStorage{Path: filepath.Join(t.TempDir(), "raft.json")}
 	transport := &fakeRaftTransport{}

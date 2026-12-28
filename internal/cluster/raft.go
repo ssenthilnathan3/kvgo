@@ -292,13 +292,16 @@ func (r *RaftNode) AppendEntries(_ context.Context, req *pb.AppendRequest) (*pb.
 	if req.Term < r.currentTerm {
 		return &pb.AppendResponse{Term: r.currentTerm}, nil
 	}
+	changed := req.Term > r.currentTerm
 	r.becomeFollowerLocked(req.Term, req.LeaderId)
-	if err := r.persistLocked(); err != nil {
-		return nil, err
-	}
 	r.signalReset()
 	if req.PrevLogIndex < 0 || req.PrevLogIndex >= int64(len(r.log)) ||
 		r.log[req.PrevLogIndex].Term != req.PrevLogTerm {
+		if changed {
+			if err := r.persistLocked(); err != nil {
+				return nil, err
+			}
+		}
 		return &pb.AppendResponse{Term: r.currentTerm}, nil
 	}
 
@@ -309,19 +312,24 @@ func (r *RaftNode) AppendEntries(_ context.Context, req *pb.AppendRequest) (*pb.
 		if index < int64(len(r.log)) {
 			if r.log[index].Term != copyEntry.Term {
 				r.log = append(r.log[:index], copyEntry)
+				changed = true
 			}
 		} else {
 			r.log = append(r.log, copyEntry)
+			changed = true
 		}
-	}
-	if err := r.persistLocked(); err != nil {
-		return nil, err
 	}
 	if req.LeaderCommit > r.commitIndex {
 		r.commitIndex = min(req.LeaderCommit, int64(len(r.log)-1))
+		changed = true
 		if err := r.applyCommittedLocked(); err != nil {
+			if changed {
+				_ = r.persistLocked()
+			}
 			return nil, err
 		}
+	}
+	if changed {
 		if err := r.persistLocked(); err != nil {
 			return nil, err
 		}
