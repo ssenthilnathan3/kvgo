@@ -95,6 +95,27 @@ func TestWALLoaderLoadWALMissingFile(t *testing.T) {
 	}
 }
 
+func TestWALLoaderEscapesArbitraryKeyAndValue(t *testing.T) {
+	tmp := t.TempDir()
+	ld := &WALLoader{
+		WALPath: tmp + "/wal.log",
+		WALMax:  10,
+		WALChan: make(chan struct{}, 1),
+	}
+	key := "key\twith\nseparators"
+	value := "value\twith\nseparators=and unicode ✓"
+	if err := ld.AppendLog(1, 1, "1", "PUT", key, value); err != nil {
+		t.Fatal(err)
+	}
+	logs, err := ld.LoadWAL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(logs) != 1 || logs[0].Key != key || logs[0].Value.Value != value {
+		t.Fatalf("WAL round trip mismatch: %+v", logs)
+	}
+}
+
 func TestWALLoaderAppendAndLoad(t *testing.T) {
 	tmp := t.TempDir()
 	ld := &WALLoader{
